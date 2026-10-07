@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/nhirsama/yukibot/internal/contracts"
 	"github.com/nhirsama/yukibot/internal/features/management"
 	"github.com/nhirsama/yukibot/internal/kernel"
 	"github.com/nhirsama/yukibot/internal/storage/dbsql"
+	"github.com/nhirsama/yukibot/internal/storage/postgres"
 )
 
 // Repository is the PostgreSQL adapter for administrators, module flags, and command receipts.
@@ -18,15 +18,15 @@ type Repository struct {
 }
 
 var (
-	_ management.AdminStore    = (*Repository)(nil)
-	_ kernel.ModuleStateStore  = (*Repository)(nil)
+	_ management.AdminStore      = (*Repository)(nil)
+	_ kernel.ModuleStateStore    = (*Repository)(nil)
 	_ kernel.CommandReceiptStore = (*Repository)(nil)
 )
 
 // NewRepository binds queries to the current account identity.
 // identity is read when a receipt is checked, not at construction.
 func NewRepository(db dbsql.DBTX, identity management.Identity) *Repository {
-	return &Repository{q: dbsql.New(db), identity: identity}
+	return &Repository{q: dbsql.New(postgres.Wrap(db)), identity: identity}
 }
 
 // IsAdmin reports whether userID is a delegated administrator.
@@ -60,7 +60,7 @@ func (r *Repository) RemoveAdmin(ctx context.Context, userID int64) error {
 // GetEnabled returns the desired flag. A nil pointer means the module has no row.
 func (r *Repository) GetEnabled(ctx context.Context, name string) (*bool, error) {
 	enabled, err := r.q.GetModuleEnabled(ctx, name)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, contracts.ErrNotFound) {
 		return nil, nil
 	}
 	if err != nil {

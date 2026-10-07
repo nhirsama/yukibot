@@ -6,28 +6,21 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/nhirsama/yukibot/internal/contracts"
 	"github.com/nhirsama/yukibot/internal/features/forwarder"
 	"github.com/nhirsama/yukibot/internal/storage/dbsql"
+	"github.com/nhirsama/yukibot/internal/storage/postgres"
 )
-
-// Pool begins transactions and serves sqlc. *pgxpool.Pool and *database.DB both qualify.
-type Pool interface {
-	dbsql.DBTX
-	Begin(ctx context.Context) (pgx.Tx, error)
-}
 
 // Repository is the PostgreSQL adapter for every forwarder repository port.
 type Repository struct {
-	pool Pool
-	q    *dbsql.Queries
+	db postgres.Database
+	q  *dbsql.Queries
 }
 
-// NewRepository binds the repositories to a pool.
-func NewRepository(pool Pool) *Repository {
-	return &Repository{pool: pool, q: dbsql.New(pool)}
+// NewRepository binds the repositories to the shared storage database.
+func NewRepository(db postgres.Database) *Repository {
+	return &Repository{db: db, q: dbsql.New(postgres.Wrap(db))}
 }
 
 func (r *Repository) ListForSourceChat(ctx context.Context, chatID int64) ([]forwarder.Route, error) {
@@ -185,7 +178,7 @@ func (r *Repository) Get(ctx context.Context, routeID int, source forwarder.Mess
 		SourceChatID:    source.ChatID,
 		SourceMessageID: int64(source.MessageID),
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, contracts.ErrNotFound) {
 		return forwarder.MessageLink{}, false, nil
 	}
 	if err != nil {
@@ -242,7 +235,7 @@ func (r *Repository) GetTopic(ctx context.Context, sourceChatID int64, sourceTop
 		SourceTopicID:     stored,
 		DestinationChatID: destinationChatID,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, contracts.ErrNotFound) {
 		return forwarder.ManagedTopic{}, false, nil
 	}
 	if err != nil {
@@ -268,7 +261,7 @@ func (r *Repository) SaveTopic(ctx context.Context, topic forwarder.ManagedTopic
 
 func (r *Repository) GetCursor(ctx context.Context, sourceChatID int64) (forwarder.PollCursor, bool, error) {
 	row, err := r.q.GetPollCursor(ctx, sourceChatID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, contracts.ErrNotFound) {
 		return forwarder.PollCursor{}, false, nil
 	}
 	if err != nil {
@@ -359,7 +352,7 @@ func (r *Repository) ClaimDue(ctx context.Context, now time.Time) ([]forwarder.F
 	var claimed []forwarder.ForwardJob
 	err := r.tx(ctx, func(q *dbsql.Queries) error {
 		head, err := q.SelectHeadPendingJob(ctx)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, contracts.ErrNotFound) {
 			return nil
 		}
 		if err != nil {
@@ -439,15 +432,9 @@ func (r *Repository) Reschedule(ctx context.Context, jobIDs []int, availableAt t
 }
 
 func (r *Repository) tx(ctx context.Context, fn func(*dbsql.Queries) error) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := fn(r.q.WithTx(tx)); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return r.db.WithinTransaction(ctx, func(tx dbsql.DBTX) error {
+		return fn(dbsql.New(tx))
+	})
 }
 
 func routesFrom(rows []dbsql.ForwarderRoute) ([]forwarder.Route, error) {

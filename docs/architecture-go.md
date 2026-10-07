@@ -81,6 +81,7 @@ internal/observability/
 internal/adapters/database/
 internal/adapters/telegram/
 internal/storage/dbsql/          # sqlc 生成，不要手改
+internal/storage/postgres/        # pgx 错误翻译与 sqlc DBTX 适配
 internal/features/forwarder/     # 领域、服务、命令、内存仓储
 internal/features/forwarder/store/
 internal/features/forwarder/infra/
@@ -91,7 +92,7 @@ internal/features/management/
 internal/features/management/store/
 db/schema.sql                    # sqlc 编译用的收敛 schema
 db/queries/                      # sqlc 查询
-db/migrations/<scope>/           # 按功能嵌入的迁移 SQL
+internal/features/*/migrations.go # 各功能拥有的迁移定义
 sqlc.yaml
 ```
 
@@ -141,7 +142,7 @@ sqlc.yaml
 
 ### 6.3 sqlc
 
-`sqlc.yaml` 的 engine 只有 `postgresql`。生成包 `internal/storage/dbsql`。仓储把 `pgtype`/`jsonb` 转成领域类型，不把 `pgx.Row` 或 SQL 泄漏给服务。
+`sqlc.yaml` 的 engine 只有 `postgresql`。生成包 `internal/storage/dbsql`；`internal/storage/postgres` 提供统一 DBTX 错误映射、`ErrNotFound` 规范化和不暴露 `pgx.Tx` 的事务接口。完整性约束错误映射为 `contracts.IntegrityViolation`，其他数据库错误映射为 `contracts.DatabaseError`，上下文取消错误保持原样。各功能的 `store` 实现领域仓储端口，负责数据库行与领域类型转换；服务层不接触 `pgx.Row`、事务类型或 SQL。
 
 ## 7. Telegram 适配器
 

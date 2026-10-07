@@ -6,11 +6,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/nhirsama/yukibot/internal/contracts"
 	"github.com/nhirsama/yukibot/internal/features/summarizer"
 	"github.com/nhirsama/yukibot/internal/storage/dbsql"
+	"github.com/nhirsama/yukibot/internal/storage/postgres"
 )
 
 // Repository is the PostgreSQL adapter for summary rules, runs, and model config.
@@ -26,7 +27,7 @@ var (
 
 // NewRepository binds the repositories to a sqlc database handle.
 func NewRepository(db dbsql.DBTX) *Repository {
-	return &Repository{q: dbsql.New(db)}
+	return &Repository{q: dbsql.New(postgres.Wrap(db))}
 }
 
 // ListAll returns rules ordered by id.
@@ -122,7 +123,7 @@ func (r *Repository) Save(ctx context.Context, run summarizer.SummaryRun) error 
 // Empty API key, base URL, and custom prompt are stored as NULL and read back empty.
 func (r *Repository) GetModelConfig(ctx context.Context) (*summarizer.SummaryModelConfig, error) {
 	row, err := r.q.GetSummaryModelConfig(ctx)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, contracts.ErrNotFound) {
 		return nil, nil
 	}
 	if err != nil {

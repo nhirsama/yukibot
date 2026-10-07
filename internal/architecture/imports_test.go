@@ -96,7 +96,7 @@ func boundaryViolations(file string, imports []string) []string {
 		switch {
 		case isGotd(imported) && !gotdAllowed(file):
 			violations = append(violations, file+": "+imported)
-		case isPgx(imported) && !pgxAllowed(file):
+		case isPgx(imported) && !pgxAllowed(file, imported):
 			violations = append(violations, file+": "+imported)
 		case !ok:
 			continue
@@ -152,12 +152,12 @@ func gotdAllowed(path string) bool {
 	return under(path, "internal/adapters/telegram") || infraFile(path)
 }
 
-func pgxAllowed(path string) bool {
-	if under(path, "internal/adapters/database") || under(path, "internal/storage/dbsql") {
+func pgxAllowed(path, imported string) bool {
+	if under(path, "internal/adapters/database") || under(path, "internal/storage/dbsql") || under(path, "internal/storage/postgres") {
 		return true
 	}
 	feature, ok := featureOf(path)
-	return ok && strings.HasPrefix(path, "internal/features/"+feature+"/store/")
+	return ok && strings.HasPrefix(path, "internal/features/"+feature+"/store/") && imported == "github.com/jackc/pgx/v5/pgtype"
 }
 
 func importsOuter(path string) bool {

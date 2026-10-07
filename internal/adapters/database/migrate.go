@@ -8,18 +8,17 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nhirsama/yukibot/internal/contracts"
+	"github.com/nhirsama/yukibot/internal/storage/postgres"
 )
 
 // DB is the process-wide PostgreSQL pool.
 // Open may run later; queries fail until the pool exists.
 type DB struct {
 	url  string
-	Pool *pgxpool.Pool
+	pool *pgxpool.Pool
 }
 
 // New returns an unopened database. Lifecycle start opens it.
@@ -41,35 +40,35 @@ func (db *DB) Open(ctx context.Context) error {
 	if db == nil {
 		return errors.New("database is not configured")
 	}
-	if db.Pool != nil {
+	if db.pool != nil {
 		return nil
 	}
 	pool, err := pgxpool.New(ctx, db.url)
 	if err != nil {
-		return err
+		return postgres.MapError(err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		return err
+		return postgres.MapError(err)
 	}
-	db.Pool = pool
+	db.pool = pool
 	return nil
 }
 
 // Close releases the pool. A second call is a no-op.
 func (db *DB) Close() {
-	if db != nil && db.Pool != nil {
-		db.Pool.Close()
-		db.Pool = nil
+	if db != nil && db.pool != nil {
+		db.pool.Close()
+		db.pool = nil
 	}
 }
 
 // Ping reports whether the database answers.
 func (db *DB) Ping(ctx context.Context) bool {
-	if db == nil || db.Pool == nil {
+	if db == nil || db.pool == nil {
 		return false
 	}
-	return db.Pool.Ping(ctx) == nil
+	return db.pool.Ping(ctx) == nil
 }
 
 // Runner applies feature-owned migrations in (scope, version) order.
@@ -109,9 +108,9 @@ func (r *Runner) Upgrade(ctx context.Context) ([][2]any, error) {
 	if err := r.ensureTable(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := r.db.Pool.Query(ctx, `SELECT scope, version, checksum FROM yukibot_schema_migrations`)
+	rows, err := r.db.pool.Query(ctx, `SELECT scope, version, checksum FROM yukibot_schema_migrations`)
 	if err != nil {
-		return nil, err
+		return nil, postgres.MapError(err)
 	}
 	applied := map[string]string{}
 	for rows.Next() {
@@ -119,13 +118,13 @@ func (r *Runner) Upgrade(ctx context.Context) ([][2]any, error) {
 		var version int
 		if err := rows.Scan(&scope, &version, &checksum); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, postgres.MapError(err)
 		}
 		applied[fmt.Sprintf("%s:%d", scope, version)] = checksum
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, postgres.MapError(err)
 	}
 	var created [][2]any
 	for _, migration := range r.migrations {
@@ -146,7 +145,7 @@ func (r *Runner) Upgrade(ctx context.Context) ([][2]any, error) {
 }
 
 func (r *Runner) ensureTable(ctx context.Context) error {
-	_, err := r.db.Pool.Exec(ctx, `
+	_, err := r.db.pool.Exec(ctx, `
 CREATE TABLE IF NOT EXISTS yukibot_schema_migrations (
     scope text NOT NULL,
     version integer NOT NULL,
@@ -155,52 +154,31 @@ CREATE TABLE IF NOT EXISTS yukibot_schema_migrations (
     applied_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (scope, version)
 )`)
-	return err
+	return postgres.MapError(err)
 }
 
 func (r *Runner) apply(ctx context.Context, migration contracts.Migration, checksum string) error {
-	tx, err := r.db.Pool.Begin(ctx)
+	tx, err := r.db.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return postgres.MapError(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	for _, statement := range migration.Statements {
 		if _, err := tx.Exec(ctx, statement); err != nil {
-			return mapError(err)
+			return postgres.MapError(err)
 		}
 	}
 	_, err = tx.Exec(ctx, `
 INSERT INTO yukibot_schema_migrations (scope, version, description, checksum)
 VALUES ($1, $2, $3, $4)`, migration.Scope, migration.Version, migration.Description, checksum)
 	if err != nil {
-		return mapError(err)
+		return postgres.MapError(err)
 	}
-	return tx.Commit(ctx)
+	return postgres.MapError(tx.Commit(ctx))
 }
 
 // Checksum matches the Python runner: SHA-256 of statements joined by NUL.
 func Checksum(statements []string) string {
 	sum := sha256.Sum256([]byte(strings.Join(statements, "\x00")))
 	return hex.EncodeToString(sum[:])
-}
-
-func mapError(err error) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code[:2] == "23" {
-		return &contracts.IntegrityViolation{Err: err}
-	}
-	return &contracts.DatabaseError{Err: err}
-}
-
-// WithinTransaction runs fn inside one transaction.
-func WithinTransaction(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }

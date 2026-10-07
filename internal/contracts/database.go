@@ -1,6 +1,12 @@
 package contracts
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+// ErrNotFound means a requested record does not exist.
+var ErrNotFound = errors.New("record not found")
 
 // Migration is one forward-only schema change owned by a feature.
 type Migration struct {
@@ -75,7 +81,7 @@ func (e *DatabaseError) Error() string {
 
 func (e *DatabaseError) Unwrap() error { return e.Err }
 
-// IntegrityViolation is a unique or foreign-key failure.
+// IntegrityViolation is a database integrity-constraint failure.
 type IntegrityViolation struct{ Err error }
 
 func (e *IntegrityViolation) Error() string {
