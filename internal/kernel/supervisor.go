@@ -141,7 +141,7 @@ func (r *Running) Wait(ctx context.Context) error {
 	}
 }
 
-// Go starts fn. Cancellation (context.Canceled) is not a failure.
+// Go starts fn. A context.Canceled error is expected when the task's context was canceled.
 func (s *TaskSupervisor) Go(name string, critical bool, fn func(context.Context) error) error {
 	_, err := s.Start(name, critical, fn)
 	return err
@@ -163,18 +163,18 @@ func (s *TaskSupervisor) Start(name string, critical bool, fn func(context.Conte
 	go func() {
 		defer close(task.done)
 		err := fn(ctx)
-		s.finish(task, err)
+		s.finish(task, ctx, err)
 	}()
 	return &Running{cancel: cancel, done: task.done}, nil
 }
 
-func (s *TaskSupervisor) finish(task *supervised, err error) {
+func (s *TaskSupervisor) finish(task *supervised, ctx context.Context, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.tasks, task)
 	_, critical := s.critical[task]
 	delete(s.critical, task)
-	if err == nil || errors.Is(err, context.Canceled) {
+	if err == nil || (ctx.Err() != nil && errors.Is(err, context.Canceled)) {
 		return
 	}
 	s.failures = append(s.failures, TaskFailure{TaskName: task.name, Err: err, Critical: critical})

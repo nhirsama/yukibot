@@ -30,6 +30,8 @@ type Client struct {
 	manager *peers.Manager
 	disp    *tg.UpdateDispatcher
 
+	dialogMu sync.Mutex
+
 	titles    map[int64]string
 	usernames map[int64]string
 	forums    map[int64]bool
@@ -204,7 +206,7 @@ func (c *Client) authorize(ctx context.Context, raw *telegram.Client) error {
 	c.manager = manager
 	c.mu.Unlock()
 	c.identity.Set(user.ID)
-	return c.loadDialogs(ctx)
+	return c.RefreshDialogs(ctx)
 }
 
 func (c *Client) failStart(cancel context.CancelFunc, done <-chan struct{}) {

@@ -2,6 +2,7 @@ package forwarder
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -93,13 +94,29 @@ func TestCheckPreservesRecordedPrivateInvite(t *testing.T) {
 		t.Fatalf("%#v %v", stored, err)
 	}
 
-	gateway.inspections[-1001] = ChatInspection{Access: ChatAccess{ChatID: -1001, Title: "Private"}, Joined: true}
+	gateway.inspections[-1001] = ChatInspection{
+		Access: ChatAccess{ChatID: -1001, Title: "Private", InviteLink: "https://t.me/+another"},
+		Joined: true,
+	}
 	if _, err := service.Check(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	stored, err = accesses.GetMany(ctx, []int64{-1001})
 	if err != nil || len(stored) != 1 || stored[0] != original {
-		t.Fatalf("%#v %v", stored, err)
+		t.Fatalf("discovered invite overwrote configured invite: %#v %v", stored, err)
+	}
+
+	gateway.inspections[-1001] = ChatInspection{
+		Access: ChatAccess{ChatID: -1001, Title: "Public title", Username: "collectible"},
+		Joined: true,
+	}
+	report, err := service.Check(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := membershipReportText(report)
+	if !strings.Contains(text, "Public title") || !strings.Contains(text, "link=https://t.me/collectible") || !strings.Contains(text, "invite="+original.InviteLink) {
+		t.Fatalf("check should show the channel's title and both links: %q", text)
 	}
 }
 

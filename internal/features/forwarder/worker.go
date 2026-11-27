@@ -287,11 +287,12 @@ func (r *ForwardJobRunner) ProcessOnce(ctx context.Context) (bool, error) {
 		}
 	}
 	report, execErr := r.processor.Execute(ctx, jobs)
+	// A disconnected Telegram RPC can be canceled while the worker is still running.
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	var failures []error
 	if execErr != nil {
-		if isCancel(execErr) {
-			return false, execErr
-		}
 		failures = []error{execErr}
 	} else if report != nil {
 		failures = report.Errors()

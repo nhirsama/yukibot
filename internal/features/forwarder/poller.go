@@ -169,8 +169,8 @@ func (p *SourcePoller) PollOnceAt(ctx context.Context, now time.Time) (int, erro
 		interval := source.PollEvery
 		count, backlog, err := p.pollSource(ctx, source)
 		if err != nil {
-			if isCancel(err) {
-				return published, err
+			if stopErr := ctx.Err(); stopErr != nil {
+				return published, stopErr
 			}
 			var retry RetryAfter
 			if errors.As(err, &retry) {

@@ -2,6 +2,7 @@ package forwarder
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -113,6 +114,29 @@ func TestRunnerMarksSuccessRetryAndPermanentFailure(t *testing.T) {
 	}
 	if len(mixedRepo.rescheduledIDs) != 1 || !mixedRepo.rescheduledAt.Equal(time.Unix(105, 0).UTC()) || mixedRepo.failedText != "" {
 		t.Fatalf("mixed %#v", mixedRepo)
+	}
+}
+
+type stoppingProcessor struct{ cancel context.CancelFunc }
+
+func (p stoppingProcessor) Execute(ctx context.Context, _ []ForwardJob) (ProcessingReport, error) {
+	p.cancel()
+	return nil, ctx.Err()
+}
+
+func TestRunnerLeavesInterruptedJobForRecoveryOnShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	repo := &scriptRepo{jobs: []ForwardJob{mustJob(1, 10, 1)}}
+	runner, err := NewForwardJobRunner(repo, stoppingProcessor{cancel: cancel}, ForwardJobRunnerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if processed, err := runner.ProcessOnce(ctx); !errors.Is(err, context.Canceled) || processed {
+		t.Fatalf("expected worker cancellation, got processed=%t err=%v", processed, err)
+	}
+	if len(repo.succeeded)+len(repo.failedIDs)+len(repo.rescheduledIDs) != 0 {
+		t.Fatalf("shutdown unexpectedly finalized the job: %#v", repo)
 	}
 }
 

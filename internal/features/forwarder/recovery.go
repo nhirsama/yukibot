@@ -32,7 +32,7 @@ const (
 )
 
 // ChatAccess is the last known join metadata for a chat.
-// Empty strings mean the field is unset.
+// Older rows can contain a copy of the public URL in InviteLink.
 type ChatAccess struct {
 	ChatID     int64
 	Title      string
@@ -53,7 +53,10 @@ func (a ChatAccess) JoinReference() string {
 	if link := a.PublicLink(); link != "" {
 		return link
 	}
-	return a.InviteLink
+	if isPrivateInvite(a.InviteLink) {
+		return a.InviteLink
+	}
+	return ""
 }
 
 func normalizeChatAccess(access ChatAccess) (ChatAccess, error) {
@@ -634,7 +637,7 @@ func fallbackAccess(chatID int64, previous ChatAccess, hasPrevious bool, aggrega
 	invite := ""
 	if hasPrevious {
 		title = previous.Title
-		if previous.Username != "" {
+		if previous.Username != "" || isPrivateInvite(previous.InviteLink) {
 			username = previous.Username
 		}
 		invite = previous.InviteLink
@@ -651,9 +654,9 @@ func mergeAccess(stored, observed ChatAccess) ChatAccess {
 	if title == "" {
 		title = stored.Title
 	}
-	invite := observed.InviteLink
-	if invite == "" && isPrivateInvite(stored.InviteLink) {
-		invite = stored.InviteLink
+	invite := stored.InviteLink
+	if !isPrivateInvite(invite) && isPrivateInvite(observed.InviteLink) {
+		invite = observed.InviteLink
 	}
 	access, err := normalizeChatAccess(ChatAccess{
 		ChatID:     stored.ChatID,

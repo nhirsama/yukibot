@@ -61,6 +61,33 @@ func TestFirstPollInitializesCursorWithoutForwardingHistory(t *testing.T) {
 	}
 }
 
+func TestPollingContinuesAfterTelegramRequestCancellation(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(100, 0).UTC()
+	route := pollingRoute()
+	routes := mustRoutes(route)
+	cursors := NewInMemoryPollCursorRepository(nil)
+	sources := newFakeSources()
+	sources.failEnsure = fmt.Errorf("engine forcibly closed: %w", context.Canceled)
+	poller, err := NewSourcePoller(routes, cursors, sources, newMemBus(), SourcePollerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count, err := poller.PollOnceAt(ctx, now); err != nil || count != 0 {
+		t.Fatalf("interrupted request should keep the poller running, got count=%d err=%v", count, err)
+	}
+	if _, ok, err := cursors.Get(ctx, route.Source.ChatID); err != nil || ok {
+		t.Fatalf("interrupted request should leave the cursor unset, got ok=%t err=%v", ok, err)
+	}
+	sources.failEnsure = nil
+	if _, err := poller.PollOnceAt(ctx, now.Add(route.Source.PollEvery)); err != nil {
+		t.Fatal(err)
+	}
+	if cursor, ok, err := cursors.Get(ctx, route.Source.ChatID); err != nil || !ok || cursor.LastMessageID != sources.latest {
+		t.Fatalf("polling did not resume, got cursor=%#v ok=%t err=%v", cursor, ok, err)
+	}
+}
+
 func TestPollingPagesInOrderAndObeysInterval(t *testing.T) {
 	routes := mustRoutes(pollingRoute())
 	cursor, err := NewPollCursor(-1001, 10)

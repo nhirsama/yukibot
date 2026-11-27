@@ -72,15 +72,11 @@ func (s *ForwarderManagementService) RememberChatAccesses(ctx context.Context, i
 				title = value
 			}
 		}
-		link := identity.InviteLink
-		if link == "" && identity.Username != "" {
-			link = "https://t.me/" + identity.Username
-		}
 		if err := s.accesses.Save(ctx, ChatAccess{
 			ChatID:     identity.ChatID,
 			Title:      title,
 			Username:   identity.Username,
-			InviteLink: link,
+			InviteLink: identity.InviteLink,
 		}); err != nil {
 			return err
 		}

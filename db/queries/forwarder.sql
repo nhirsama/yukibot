@@ -114,7 +114,7 @@ VALUES ($1, $2, $3, $4)
 ON CONFLICT (chat_id) DO UPDATE
 SET title = COALESCE(EXCLUDED.title, forwarder_chat_access.title),
     username = EXCLUDED.username,
-    invite_link = EXCLUDED.invite_link,
+    invite_link = COALESCE(EXCLUDED.invite_link, forwarder_chat_access.invite_link),
     updated_at = now();
 
 -- name: InsertChatAccessIgnore :exec

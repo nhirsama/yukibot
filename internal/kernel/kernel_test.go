@@ -215,6 +215,25 @@ func TestSupervisorCriticalFailureAndClose(t *testing.T) {
 	}
 }
 
+func TestSupervisorReportsCancellationFromActiveTask(t *testing.T) {
+	supervisor := NewTaskSupervisor(nil)
+	err := supervisor.Go("worker", true, func(context.Context) error {
+		return context.Canceled
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := supervisor.FailureEvent().Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	failures := supervisor.Failures()
+	if len(failures) != 1 || !failures[0].Critical || !errors.Is(failures[0].Err, context.Canceled) {
+		t.Fatalf("expected critical task failure, got %+v", failures)
+	}
+}
+
 func TestApplicationShutdownAndCriticalFailure(t *testing.T) {
 	feature := &stubFeature{name: "one"}
 	manager, err := NewLifecycleManager([]Feature{feature}, nil)

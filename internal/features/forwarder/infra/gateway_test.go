@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/rpc"
+	"github.com/gotd/td/telegram/peers"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 
@@ -34,6 +37,47 @@ func TestInviteAndUsernameReferences(t *testing.T) {
 	}
 	if publicUsername("https://t.me/+secret") != "" || publicUsername("123") != "" {
 		t.Fatal("non-public references leaked a username")
+	}
+}
+
+type inviteTestInvoker func(bin.Encoder, *tg.MessagesChatFull)
+
+func (f inviteTestInvoker) Invoke(_ context.Context, in bin.Encoder, out bin.Decoder) error {
+	f(in, out.(*tg.MessagesChatFull))
+	return nil
+}
+
+func TestReadExistingInviteUsesFullChatMetadata(t *testing.T) {
+	const link = "https://t.me/+existing"
+	api := tg.NewClient(inviteTestInvoker(func(in bin.Encoder, out *tg.MessagesChatFull) {
+		exported := &tg.ChatInviteExported{Link: link}
+		switch req := in.(type) {
+		case *tg.ChannelsGetFullChannelRequest:
+			channel := req.Channel.(*tg.InputChannel)
+			full := &tg.ChannelFull{ID: channel.ChannelID}
+			full.SetExportedInvite(exported)
+			out.FullChat = full
+		case *tg.MessagesGetFullChatRequest:
+			full := &tg.ChatFull{ID: req.ChatID}
+			exported.Revoked = req.ChatID != 23
+			full.SetExportedInvite(exported)
+			out.FullChat = full
+		default:
+			t.Fatalf("unexpected invite lookup request %T", in)
+		}
+	}))
+	manager := peers.Options{}.Build(api)
+	for _, tc := range []struct {
+		peer peers.Peer
+		want string
+	}{
+		{peer: manager.Channel(&tg.Channel{ID: 42}), want: link},
+		{peer: manager.Chat(&tg.Chat{ID: 23}), want: link},
+		{peer: manager.Chat(&tg.Chat{ID: 24}), want: ""},
+	} {
+		if got, err := readExistingInvite(context.Background(), tc.peer); err != nil || got != tc.want {
+			t.Fatalf("chat %d: got %q, err=%v, want %q", tc.peer.ID(), got, err, tc.want)
+		}
 	}
 }
 
@@ -91,6 +135,70 @@ func TestTranslateDeliveryErrors(t *testing.T) {
 	same := inputReply(forwarder.DestinationEndpoint{HasTopic: true, TopicID: 4}, ptr(4)).(*tg.InputReplyToMessage)
 	if same.TopMsgID != 0 {
 		t.Fatalf("matching topic should omit top id: %+v", same)
+	}
+}
+
+type disconnectingProcessor struct {
+	engine   *rpc.Engine
+	attempts []int
+}
+
+func (p *disconnectingProcessor) Execute(ctx context.Context, jobs []forwarder.ForwardJob) (forwarder.ProcessingReport, error) {
+	p.attempts = append(p.attempts, jobs[0].Attempts)
+	if len(p.attempts) == 1 {
+		err := p.engine.Do(ctx, rpc.Request{MsgID: 1})
+		return nil, translate(err, true)
+	}
+	return forwarder.ForwardingReport{}, nil
+}
+
+func TestForwarderRetriesAfterTelegramConnectionCloses(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sent := make(chan struct{}, 1)
+	engine := rpc.New(func(context.Context, int64, int32, bin.Encoder) error {
+		sent <- struct{}{}
+		return nil
+	}, rpc.Options{RetryInterval: time.Hour})
+	defer engine.ForceClose()
+	go func() {
+		select {
+		case <-sent:
+			engine.NotifyAcks([]int64{1})
+			engine.ForceClose()
+		case <-ctx.Done():
+		}
+	}()
+
+	now := time.Unix(100, 0)
+	processor := &disconnectingProcessor{engine: engine}
+	queue := forwarder.NewInMemoryForwardJobRepository()
+	runner, err := forwarder.NewForwardJobRunner(queue, processor, forwarder.ForwardJobRunnerConfig{
+		Clock: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Enqueue(ctx, []forwarder.PendingForwardJob{
+		{Kind: forwarder.ForwardJobReceive, DeduplicationKey: "interrupted", AvailableAt: now},
+		{Kind: forwarder.ForwardJobReceive, DeduplicationKey: "later", AvailableAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if processed, err := runner.ProcessOnce(ctx); err != nil || !processed {
+		t.Fatalf("interrupted RPC should reschedule the job, got processed=%t err=%v", processed, err)
+	}
+	if processed, err := runner.ProcessOnce(ctx); err != nil || processed {
+		t.Fatalf("expected retry backoff, got processed=%t err=%v", processed, err)
+	}
+	now = now.Add(time.Second)
+	for _, wantAttempt := range []int{2, 1} {
+		if processed, err := runner.ProcessOnce(ctx); err != nil || !processed {
+			t.Fatalf("expected queued job to complete, got processed=%t err=%v", processed, err)
+		}
+		if got := processor.attempts[len(processor.attempts)-1]; got != wantAttempt {
+			t.Fatalf("attempt=%d, want %d", got, wantAttempt)
+		}
 	}
 }
 

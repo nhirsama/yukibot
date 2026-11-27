@@ -231,6 +231,7 @@ func testRepositories(t *testing.T, ctx context.Context, db *database.DB) {
 	t.Cleanup(func() {
 		c := context.Background()
 		_ = exec(c, db, `DELETE FROM forwarder_routes WHERE source_chat_id = $1`, sourceChat)
+		_ = exec(c, db, `DELETE FROM forwarder_chat_access WHERE chat_id = $1`, sourceChat)
 		_ = exec(c, db, `DELETE FROM summarizer_rules WHERE source_chat_id = $1`, ruleSource)
 		_ = exec(c, db, `DELETE FROM summarizer_model_config WHERE id = 1`)
 		_ = exec(c, db, `DELETE FROM management_admins WHERE user_id = $1`, adminID)
@@ -254,6 +255,16 @@ func testRepositories(t *testing.T, ctx context.Context, db *database.DB) {
 	must(t, err)
 	if !removed {
 		fail(t, "route remove reported false")
+	}
+
+	const invite = "https://t.me/+configured"
+	accesses := fwdstore.Access{Repository: routes}
+	must(t, accesses.Save(ctx, forwarder.ChatAccess{ChatID: sourceChat, Title: "Original", InviteLink: invite}))
+	must(t, accesses.Save(ctx, forwarder.ChatAccess{ChatID: sourceChat, Title: "Renamed", Username: "newalias"}))
+	saved, err := accesses.GetMany(ctx, []int64{sourceChat})
+	must(t, err)
+	if len(saved) != 1 || saved[0].Title != "Renamed" || saved[0].Username != "newalias" || saved[0].InviteLink != invite {
+		fail(t, "chat access refresh lost configured invite: %+v", saved)
 	}
 
 	rules := sumstore.NewRepository(db)

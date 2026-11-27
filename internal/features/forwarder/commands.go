@@ -551,8 +551,11 @@ func membershipLine(item MembershipItem, includeState bool) string {
 		prefix = "[" + labels[item.State] + "] "
 	}
 	suffix := ""
+	if link != access.InviteLink && isPrivateInvite(access.InviteLink) {
+		suffix = " | invite=" + access.InviteLink
+	}
 	if item.MetadataError != "" {
-		suffix = "; 元数据读取失败=" + item.MetadataError
+		suffix += "; 元数据读取失败=" + item.MetadataError
 	}
 	return prefix + title + " | id=" + strconv.FormatInt(access.ChatID, 10) + " | link=" + link +
 		" | roles=" + strings.Join(item.Roles, ",") + " | routes=" + strings.Join(routes, ",") + suffix

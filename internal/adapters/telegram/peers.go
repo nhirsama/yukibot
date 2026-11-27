@@ -2,9 +2,10 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"strings"
 
-	"github.com/gotd/td/constant"
+	"github.com/gotd/td/telegram/message/peer"
 	"github.com/gotd/td/telegram/peers"
 	"github.com/gotd/td/tg"
 )
@@ -47,21 +48,16 @@ func (c *Client) Remember(peer peers.Peer) {
 	}
 	id := int64(peer.TDLibPeerID())
 	title := strings.TrimSpace(peer.VisibleName())
-	username, _ := peer.Username()
-	username = strings.TrimPrefix(strings.TrimSpace(username), "@")
-	forum := false
-	if channel, ok := peer.(peers.Channel); ok && channel.Raw() != nil {
-		forum = channel.Raw().GetForum()
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if title != "" {
 		c.titles[id] = title
 	}
-	if username != "" {
-		c.usernames[id] = username
+	if channel, ok := peer.(peers.Channel); ok {
+		c.noteChannel(id, channel.Raw())
+	} else if name, _ := peer.Username(); strings.TrimSpace(name) != "" {
+		c.usernames[id] = strings.TrimPrefix(strings.TrimSpace(name), "@")
 	}
-	c.forums[id] = forum
 }
 
 // MarkJoined records that this account is a member of the chat.
@@ -69,6 +65,8 @@ func (c *Client) MarkJoined(chatID int64) {
 	if c == nil || chatID == 0 {
 		return
 	}
+	c.dialogMu.Lock()
+	defer c.dialogMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.joined[chatID] = struct{}{}
@@ -135,16 +133,38 @@ func (c *Client) noteChats(chats []tg.ChatClass) {
 			if title := strings.TrimSpace(concrete.Title); title != "" {
 				c.titles[id] = title
 			}
-			if name, ok := concrete.GetUsername(); ok && strings.TrimSpace(name) != "" {
-				c.usernames[id] = strings.TrimPrefix(strings.TrimSpace(name), "@")
-			}
-			c.forums[id] = concrete.GetForum()
+			c.noteChannel(id, concrete)
 		case *tg.ChannelForbidden:
 			if title := strings.TrimSpace(concrete.Title); title != "" {
 				c.titles[id] = title
 			}
 		}
 	}
+}
+
+// noteChannel is called under c.mu. Minimal channel objects may omit usernames.
+func (c *Client) noteChannel(id int64, channel *tg.Channel) {
+	if username := channelUsername(channel); username != "" {
+		c.usernames[id] = username
+	} else if !channel.Min {
+		delete(c.usernames, id)
+	}
+	c.forums[id] = channel.GetForum()
+}
+
+func channelUsername(channel *tg.Channel) string {
+	name, _ := channel.GetUsername()
+	if username := strings.TrimPrefix(strings.TrimSpace(name), "@"); username != "" {
+		return username
+	}
+	aliases, _ := channel.GetUsernames()
+	for _, alias := range aliases {
+		username := strings.TrimPrefix(strings.TrimSpace(alias.Username), "@")
+		if alias.Active && username != "" {
+			return username
+		}
+	}
+	return ""
 }
 
 func visibleUser(user *tg.User) string {
@@ -169,7 +189,10 @@ func visibleUser(user *tg.User) string {
 	return ""
 }
 
-func (c *Client) loadDialogs(ctx context.Context) error {
+// RefreshDialogs updates chat metadata and replaces the membership snapshot.
+func (c *Client) RefreshDialogs(ctx context.Context) error {
+	c.dialogMu.Lock()
+	defer c.dialogMu.Unlock()
 	api, err := c.API()
 	if err != nil {
 		return err
@@ -178,17 +201,16 @@ func (c *Client) loadDialogs(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var offsetDate, offsetID int
-	var offsetPeer tg.InputPeerClass = &tg.InputPeerEmpty{}
-	for page := 0; page < 20; page++ {
-		box, err := api.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{
-			OffsetDate: offsetDate,
-			OffsetID:   offsetID,
-			OffsetPeer: offsetPeer,
-			Limit:      100,
-		})
+	joined := make(map[int64]struct{})
+	request := &tg.MessagesGetDialogsRequest{OffsetPeer: &tg.InputPeerEmpty{}, Limit: 100}
+	var offsetChatID int64
+	for {
+		box, err := api.MessagesGetDialogs(ctx, request)
 		if err != nil {
 			return err
+		}
+		if _, unchanged := box.(*tg.MessagesDialogsNotModified); unchanged {
+			return errors.New("telegram returned an unchanged dialog list without a hash")
 		}
 		dialogs, messages, users, chats := splitDialogs(box)
 		if err := manager.Apply(ctx, users, chats); err != nil {
@@ -196,37 +218,49 @@ func (c *Client) loadDialogs(ctx context.Context) error {
 		}
 		c.noteUsers(users)
 		c.noteChats(chats)
-		if len(dialogs) == 0 {
-			return nil
-		}
 		var last *tg.Dialog
 		for _, dialog := range dialogs {
-			concrete, ok := dialog.(*tg.Dialog)
-			if !ok || concrete == nil {
-				continue
-			}
-			last = concrete
-			if id, ok := DialogID(concrete.Peer); ok {
-				c.mu.Lock()
-				c.joined[id] = struct{}{}
-				c.mu.Unlock()
+			if concrete, ok := dialog.(*tg.Dialog); ok && concrete != nil {
+				last = concrete
+				if id, ok := DialogID(concrete.Peer); ok {
+					joined[id] = struct{}{}
+				}
 			}
 		}
-		if len(dialogs) < 100 || last == nil {
-			return nil
+		slice, more := box.(*tg.MessagesDialogsSlice)
+		if !more || len(dialogs) == 0 || (slice.Count > 0 && len(joined) >= slice.Count) {
+			break
 		}
-		offsetID = last.TopMessage
-		offsetDate = messageDate(messages, last.TopMessage)
+		if last == nil {
+			return errors.New("telegram dialogs page has no pagination cursor")
+		}
 		id, ok := DialogID(last.Peer)
-		if !ok {
-			return nil
+		if !ok || (id == offsetChatID && last.TopMessage == request.OffsetID) {
+			return errors.New("telegram dialogs pagination did not advance")
 		}
-		peer, err := manager.ResolveTDLibID(ctx, constant.TDLibPeerID(id))
-		if err != nil || peer == nil {
-			return nil
+		offsetPeer, err := peer.EntitiesFromResult(slice).ExtractPeer(last.Peer)
+		if err != nil {
+			return err
 		}
-		offsetPeer = peer.InputPeer()
-		c.Remember(peer)
+		offsetChatID = id
+		request.OffsetID = last.TopMessage
+		request.OffsetDate = dialogTopDate(messages, id, last.TopMessage)
+		request.OffsetPeer = offsetPeer
+		request.ExcludePinned = true
 	}
+	c.mu.Lock()
+	c.joined = joined
+	c.mu.Unlock()
 	return nil
+}
+
+func dialogTopDate(messages []tg.MessageClass, chatID int64, messageID int) int {
+	for _, message := range messages {
+		if top, ok := message.AsNotEmpty(); ok && top.GetID() == messageID {
+			if id, ok := DialogID(top.GetPeerID()); ok && id == chatID {
+				return top.GetDate()
+			}
+		}
+	}
+	return 0
 }

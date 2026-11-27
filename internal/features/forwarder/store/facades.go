@@ -59,7 +59,7 @@ func (c Cursors) Save(ctx context.Context, cursor forwarder.PollCursor) error {
 	return c.Repository.SaveCursor(ctx, cursor)
 }
 
-// Save upserts chat access, keeping a stored title when the new title is blank.
+// Save upserts chat access, preserving the stored title and invite link when omitted.
 func (a Access) Save(ctx context.Context, access forwarder.ChatAccess) error {
 	return a.Repository.SaveAccess(ctx, access)
 }

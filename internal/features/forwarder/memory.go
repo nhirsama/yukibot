@@ -385,15 +385,11 @@ func (r *InMemoryChatAccessRepository) Save(ctx context.Context, access ChatAcce
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if existing, ok := r.items[normalized.ChatID]; ok {
-		title := normalized.Title
-		if title == "" {
-			title = existing.Title
+		if normalized.Title == "" {
+			normalized.Title = existing.Title
 		}
-		normalized = ChatAccess{
-			ChatID:     normalized.ChatID,
-			Title:      title,
-			Username:   normalized.Username,
-			InviteLink: normalized.InviteLink,
+		if normalized.InviteLink == "" {
+			normalized.InviteLink = existing.InviteLink
 		}
 	}
 	r.items[normalized.ChatID] = normalized

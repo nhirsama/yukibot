@@ -343,6 +343,19 @@ func TestSetKeepsIDAndUpdatesInviteLinks(t *testing.T) {
 	if saved[1].ChatID != -1001 || saved[1].Title != "Source channel" || saved[1].InviteLink != sourceLink || saved[1].Username != "" {
 		t.Fatalf("source %#v", saved[1])
 	}
+
+	sources.identities["-1001"], err = NewChatIdentityOptional(-1001, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err = commands.Handle(ctx, ControlCommand{RawArguments: "set 1 -1001 @target copy"})
+	if err != nil || updated.Text != "Route 1 is updated." {
+		t.Fatalf("%q %v", updated.Text, err)
+	}
+	saved, err = accesses.GetMany(ctx, []int64{-1001, -2001})
+	if err != nil || len(saved) != 2 || saved[0].InviteLink != targetLink || saved[1].InviteLink != sourceLink {
+		t.Fatalf("set without invites should keep previous links: %#v, err=%v", saved, err)
+	}
 }
 
 func TestAddingRoutePreparesForumTopic(t *testing.T) {

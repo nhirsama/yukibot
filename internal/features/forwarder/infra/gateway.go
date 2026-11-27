@@ -2,6 +2,7 @@ package infra
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -16,7 +17,6 @@ import (
 )
 
 // Gateway is the gotd adapter for the forwarder Telegram ports.
-// InspectChats uses the dialog membership recorded at startup and after joins.
 type Gateway struct {
 	client *telegram.Client
 }
@@ -185,8 +185,7 @@ func (g *Gateway) identityFromChat(ctx context.Context, chat tg.ChatClass, invit
 		return forwarder.ChatIdentity{}, err
 	}
 	chatID := int64(peer.TDLibPeerID())
-	username, _ := peer.Username()
-	username = strings.TrimPrefix(strings.TrimSpace(username), "@")
+	username, _ := g.client.Username(chatID)
 	return forwarder.NewChatIdentityOptional(chatID, username, invite)
 }
 
@@ -200,8 +199,7 @@ func (g *Gateway) resolveID(ctx context.Context, chatID int64) (forwarder.ChatId
 		return forwarder.ChatIdentity{}, err
 	}
 	g.client.Remember(peer)
-	username, _ := peer.Username()
-	username = strings.TrimPrefix(strings.TrimSpace(username), "@")
+	username, _ := g.client.Username(chatID)
 	return forwarder.NewChatIdentityOptional(chatID, username, "")
 }
 
@@ -216,8 +214,7 @@ func (g *Gateway) resolveUsername(ctx context.Context, username, invite string) 
 	}
 	g.client.Remember(peer)
 	chatID := int64(peer.TDLibPeerID())
-	resolved, _ := peer.Username()
-	resolved = strings.TrimPrefix(strings.TrimSpace(resolved), "@")
+	resolved, _ := g.client.Username(chatID)
 	if resolved == "" {
 		resolved = strings.TrimPrefix(username, "@")
 	}
@@ -244,9 +241,13 @@ func (g *Gateway) EnsureSource(ctx context.Context, source forwarder.SourceEndpo
 	return translate(err, false)
 }
 
-// InspectChats reports membership from the startup dialog cache.
-// A private chat without a username exports an invite link; that failure stays on the row.
+// InspectChats refreshes joined chats and reads any visible existing invite.
 func (g *Gateway) InspectChats(ctx context.Context, chatIDs []int64) ([]forwarder.ChatInspection, error) {
+	if g.client != nil && len(chatIDs) > 0 {
+		if err := g.client.RefreshDialogs(ctx); err != nil {
+			return nil, err
+		}
+	}
 	inspections := make([]forwarder.ChatInspection, 0, len(chatIDs))
 	for _, chatID := range chatIDs {
 		if g.client == nil || !g.client.Joined(chatID) {
@@ -257,14 +258,12 @@ func (g *Gateway) InspectChats(ctx context.Context, chatIDs []int64) ([]forwarde
 		username, _ := g.client.Username(chatID)
 		link := ""
 		metadata := ""
-		if username != "" {
-			link = "https://t.me/" + username
-		} else if chatID < 0 {
-			exported, err := g.exportInvite(ctx, chatID)
+		if username == "" && chatID < 0 {
+			existing, err := g.existingInvite(ctx, chatID)
 			if err != nil {
 				metadata = metadataName(err)
 			} else {
-				link = exported
+				link = existing
 			}
 		}
 		inspections = append(inspections, forwarder.ChatInspection{
@@ -276,28 +275,41 @@ func (g *Gateway) InspectChats(ctx context.Context, chatIDs []int64) ([]forwarde
 	return inspections, nil
 }
 
-func (g *Gateway) exportInvite(ctx context.Context, chatID int64) (string, error) {
+func (g *Gateway) existingInvite(ctx context.Context, chatID int64) (string, error) {
 	var link string
 	err := g.slot(ctx, chatID, func() error {
-		api, err := g.api()
-		if err != nil {
-			return err
-		}
 		peer, err := g.cachedPeer(ctx, chatID)
 		if err != nil {
 			return err
 		}
-		exported, err := api.MessagesExportChatInvite(ctx, &tg.MessagesExportChatInviteRequest{Peer: peer.InputPeer()})
-		if err != nil {
-			return err
-		}
-		invite, ok := exported.(*tg.ChatInviteExported)
-		if ok && invite != nil {
-			link = strings.TrimSpace(invite.Link)
-		}
-		return nil
+		link, err = readExistingInvite(ctx, peer)
+		return err
 	})
 	return link, err
+}
+
+func readExistingInvite(ctx context.Context, peer peers.Peer) (string, error) {
+	var full interface {
+		GetExportedInvite() (tg.ExportedChatInviteClass, bool)
+	}
+	var err error
+	switch p := peer.(type) {
+	case peers.Channel:
+		full, err = p.FullRaw(ctx)
+	case peers.Chat:
+		full, err = p.FullRaw(ctx)
+	default:
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	exported, _ := full.GetExportedInvite()
+	invite, ok := exported.(*tg.ChatInviteExported)
+	if !ok || invite == nil || invite.Revoked {
+		return "", nil
+	}
+	return strings.TrimSpace(invite.Link), nil
 }
 
 // JoinChat joins a missing chat by username or invite link.
@@ -525,6 +537,9 @@ func (g *Gateway) cachedPeer(ctx context.Context, chatID int64) (peers.Peer, err
 		return nil, err
 	}
 	peer, err := manager.ResolveTDLibID(ctx, constant.TDLibPeerID(chatID))
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return nil, err
+	}
 	if err != nil || peer == nil {
 		return nil, forwarder.NewPermanentDeliveryError(fmt.Sprintf("chat %d is not in the Telethon peer cache; open or join it first", chatID))
 	}
