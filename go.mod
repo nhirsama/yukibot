@@ -1,6 +1,6 @@
 module github.com/nhirsama/yukibot
 
-go 1.27.1
+go 1.27.4
 
 require (
 	github.com/gotd/td v0.145.1
