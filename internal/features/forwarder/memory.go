@@ -297,6 +297,21 @@ func (r *InMemoryManagedTopicRepository) Save(ctx context.Context, topic Managed
 	return nil
 }
 
+func (r *InMemoryManagedTopicRepository) Remove(ctx context.Context, sourceChatID int64, sourceTopicID *int, destinationChatID int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := topicKey{sourceChat: sourceChatID, destChat: destinationChatID}
+	if sourceTopicID != nil {
+		key.hasTopic = true
+		key.topic = NormalizeGeneralTopic(sourceTopicID)
+	}
+	delete(r.topics, key)
+	return nil
+}
+
 func topicKeyOf(topic ManagedTopic) topicKey {
 	key := topicKey{sourceChat: topic.SourceChatID, destChat: topic.DestinationChatID, hasTopic: topic.HasSourceTopic}
 	if topic.HasSourceTopic {
@@ -340,6 +355,16 @@ func (r *InMemoryPollCursorRepository) Save(ctx context.Context, cursor PollCurs
 	if !ok || cursor.LastMessageID > existing.LastMessageID {
 		r.cursors[cursor.SourceChatID] = cursor
 	}
+	return nil
+}
+
+func (r *InMemoryPollCursorRepository) Remove(ctx context.Context, sourceChatID int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.cursors, sourceChatID)
 	return nil
 }
 

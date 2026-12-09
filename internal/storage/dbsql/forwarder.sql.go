@@ -34,6 +34,22 @@ func (q *Queries) DeleteChatAccess(ctx context.Context, chatID int64) error {
 	return err
 }
 
+const deleteManagedTopic = `-- name: DeleteManagedTopic :exec
+DELETE FROM forwarder_managed_topics
+WHERE source_chat_id = $1 AND source_topic_id = $2 AND destination_chat_id = $3
+`
+
+type DeleteManagedTopicParams struct {
+	SourceChatID      int64
+	SourceTopicID     int64
+	DestinationChatID int64
+}
+
+func (q *Queries) DeleteManagedTopic(ctx context.Context, arg DeleteManagedTopicParams) error {
+	_, err := q.db.Exec(ctx, deleteManagedTopic, arg.SourceChatID, arg.SourceTopicID, arg.DestinationChatID)
+	return err
+}
+
 const deleteMessageLink = `-- name: DeleteMessageLink :exec
 DELETE FROM forwarder_message_links
 WHERE route_id = $1 AND source_chat_id = $2 AND source_message_id = $3
@@ -47,6 +63,15 @@ type DeleteMessageLinkParams struct {
 
 func (q *Queries) DeleteMessageLink(ctx context.Context, arg DeleteMessageLinkParams) error {
 	_, err := q.db.Exec(ctx, deleteMessageLink, arg.RouteID, arg.SourceChatID, arg.SourceMessageID)
+	return err
+}
+
+const deletePollCursor = `-- name: DeletePollCursor :exec
+DELETE FROM forwarder_poll_cursors WHERE source_chat_id = $1
+`
+
+func (q *Queries) DeletePollCursor(ctx context.Context, sourceChatID int64) error {
+	_, err := q.db.Exec(ctx, deletePollCursor, sourceChatID)
 	return err
 }
 

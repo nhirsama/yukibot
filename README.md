@@ -130,7 +130,7 @@ Forwarder 提供：
 /route set <id> <source> <destination> [forward|copy] [--poll <间隔>]
 /route enable <id>
 /route disable <id>
-/route remove <id>
+/route remove <id> [--leave] [--delete-topic]
 /route check
 /route rebuild
 /route rebuild --all
@@ -187,6 +187,9 @@ Forwarder 提供：
 
 动态转发路由保存在 `forwarder_routes` 表中。`add` 由数据库自动分配路由 ID，重复添加相同配置
 返回已有路由，不产生重复转发；`enable`、`disable` 和 `remove` 是幂等的，修改使用 `set <id>`。
+`remove` 默认仅删除路由记录（若该源频道已无其他轮询路由，会顺手清理对应轮询游标），不会退出频道或删除论坛话题；
+传入 `--leave` 时会在确认源频道不再被其他路由或总结规则引用且非轮询/私聊/群主会话后退出源频道，
+传入 `--delete-topic` 时会在确认不再被其他路由复用后删除该路由在目标论坛群中自动创建的话题及本地记录（不删除手动指定的话题或 General 话题）。
 
 切换 Telegram 账号前，建议先执行 `/route check`。该命令会刷新会话列表，更新频道名称和公开
 `https://t.me/<username>` 链接（包括已启用的付费用户名），并读取当前账号能看到的已有私有邀请。

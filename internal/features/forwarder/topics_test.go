@@ -131,6 +131,10 @@ func (failingTopics) Save(context.Context, ManagedTopic) error {
 	return errors.New("database unavailable")
 }
 
+func (failingTopics) Remove(context.Context, int64, *int, int64) error {
+	return errors.New("database unavailable")
+}
+
 func TestTopicCreationReusesStableRandomIDAfterPersistenceFailure(t *testing.T) {
 	gateway := newFakeGateway()
 	gateway.forums[-2001] = true

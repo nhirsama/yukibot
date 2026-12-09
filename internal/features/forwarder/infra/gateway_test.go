@@ -211,3 +211,105 @@ func (timeoutError) Temporary() bool { return true }
 var _ net.Error = timeoutError{}
 
 func ptr(value int) *int { return &value }
+
+type rpcTestInvoker func(context.Context, bin.Encoder, bin.Decoder) error
+
+func (f rpcTestInvoker) Invoke(ctx context.Context, in bin.Encoder, out bin.Decoder) error {
+	return f(ctx, in, out)
+}
+
+func TestDeleteForumTopicHistoryPaginatesAndTranslatesMissing(t *testing.T) {
+	calls := 0
+	api := tg.NewClient(rpcTestInvoker(func(_ context.Context, in bin.Encoder, out bin.Decoder) error {
+		req, ok := in.(*tg.MessagesDeleteTopicHistoryRequest)
+		if !ok {
+			t.Fatalf("unexpected request %T", in)
+		}
+		if req.TopMsgID != 77 {
+			t.Fatalf("top_msg_id = %d, want 77", req.TopMsgID)
+		}
+		calls++
+		affected := out.(*tg.MessagesAffectedHistory)
+		if calls < 3 {
+			affected.Offset = 100 - calls*10
+		} else {
+			affected.Offset = 0
+		}
+		return nil
+	}))
+	if err := deleteForumTopicHistory(context.Background(), api, &tg.InputPeerChannel{ChannelID: 42}, 77, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 {
+		t.Fatalf("calls = %d, want 3", calls)
+	}
+
+	missingAPI := tg.NewClient(rpcTestInvoker(func(_ context.Context, _ bin.Encoder, _ bin.Decoder) error {
+		return tgerr.New(400, "TOPIC_DELETED")
+	}))
+	err := deleteForumTopicHistory(context.Background(), missingAPI, &tg.InputPeerChannel{ChannelID: 42}, 77, nil)
+	if !errors.As(err, &forwarder.MessageNotFound{}) {
+		t.Fatalf("expected MessageNotFound, got %v", err)
+	}
+}
+
+func TestLeavePeerHandlesChannelsChatsUsersAndErrors(t *testing.T) {
+	ctx := context.Background()
+	var leftChannels []int64
+	var leftChats []int64
+	var failErr error
+	api := tg.NewClient(rpcTestInvoker(func(_ context.Context, in bin.Encoder, out bin.Decoder) error {
+		if failErr != nil {
+			return failErr
+		}
+		switch req := in.(type) {
+		case *tg.ChannelsLeaveChannelRequest:
+			ch := req.Channel.(*tg.InputChannel)
+			leftChannels = append(leftChannels, ch.ChannelID)
+			out.(*tg.UpdatesBox).Updates = &tg.Updates{}
+		case *tg.MessagesDeleteChatUserRequest:
+			if _, ok := req.UserID.(*tg.InputUserSelf); !ok {
+				t.Fatalf("expected InputUserSelf, got %T", req.UserID)
+			}
+			leftChats = append(leftChats, req.ChatID)
+			out.(*tg.UpdatesBox).Updates = &tg.Updates{}
+		default:
+			t.Fatalf("unexpected request %T", in)
+		}
+		return nil
+	}))
+	manager := peers.Options{}.Build(api)
+
+	res, _, err := leavePeer(ctx, api, manager.Channel(&tg.Channel{ID: 101}))
+	if err != nil || res != forwarder.LeaveChatLeft {
+		t.Fatalf("channel leave: res=%q err=%v", res, err)
+	}
+	res, _, err = leavePeer(ctx, api, manager.Channel(&tg.Channel{ID: 102, Left: true}))
+	if err != nil || res != forwarder.LeaveChatAlreadyLeft {
+		t.Fatalf("already left channel: res=%q err=%v", res, err)
+	}
+	if _, _, err := leavePeer(ctx, api, manager.Channel(&tg.Channel{ID: 103, Creator: true})); err == nil {
+		t.Fatal("expected error for channel creator")
+	}
+	res, _, err = leavePeer(ctx, api, manager.Chat(&tg.Chat{ID: 201}))
+	if err != nil || res != forwarder.LeaveChatLeft {
+		t.Fatalf("chat leave: res=%q err=%v", res, err)
+	}
+	res, _, err = leavePeer(ctx, api, manager.User(&tg.User{ID: 301}))
+	if err != nil || res != forwarder.LeaveChatUnsupported {
+		t.Fatalf("user leave: res=%q err=%v", res, err)
+	}
+	if len(leftChannels) != 1 || leftChannels[0] != 101 || len(leftChats) != 1 || leftChats[0] != 201 {
+		t.Fatalf("calls leftChannels=%v leftChats=%v", leftChannels, leftChats)
+	}
+
+	failErr = tgerr.New(400, "USER_NOT_PARTICIPANT")
+	res, _, err = leavePeer(ctx, api, manager.Channel(&tg.Channel{ID: 104}))
+	if err != nil || res != forwarder.LeaveChatAlreadyLeft {
+		t.Fatalf("USER_NOT_PARTICIPANT: res=%q err=%v", res, err)
+	}
+	failErr = tgerr.New(400, "USER_CREATOR")
+	if _, _, err := leavePeer(ctx, api, manager.Channel(&tg.Channel{ID: 105})); !errors.As(err, &forwarder.PermanentDeliveryError{}) {
+		t.Fatalf("USER_CREATOR err = %#v", err)
+	}
+}

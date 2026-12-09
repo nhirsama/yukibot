@@ -241,6 +241,93 @@ func (g *Gateway) EnsureSource(ctx context.Context, source forwarder.SourceEndpo
 	return translate(err, false)
 }
 
+// LeaveChat leaves a joined channel, supergroup, or basic group.
+func (g *Gateway) LeaveChat(ctx context.Context, source forwarder.SourceEndpoint) (forwarder.LeaveChatResult, error) {
+	if source.ChatID > 0 {
+		return forwarder.LeaveChatUnsupported, nil
+	}
+	peer, err := g.sourcePeer(ctx, source)
+	if err != nil {
+		if tg.IsUserNotParticipant(err) || tg.IsChannelPrivate(err) {
+			if g.client != nil {
+				g.client.MarkLeft(source.ChatID)
+			}
+			return forwarder.LeaveChatAlreadyLeft, nil
+		}
+		return "", translate(err, false)
+	}
+	api, err := g.api()
+	if err != nil {
+		return "", err
+	}
+	var (
+		result  forwarder.LeaveChatResult
+		updates tg.UpdatesClass
+	)
+	err = g.slot(ctx, source.ChatID, func() error {
+		var leaveErr error
+		result, updates, leaveErr = leavePeer(ctx, api, peer)
+		return leaveErr
+	})
+	if err != nil {
+		return "", translate(err, false)
+	}
+	if updates != nil {
+		g.observeUpdates(ctx, updates)
+	}
+	if result == forwarder.LeaveChatLeft || result == forwarder.LeaveChatAlreadyLeft {
+		if g.client != nil {
+			g.client.MarkLeft(source.ChatID)
+		}
+	}
+	return result, nil
+}
+
+func leavePeer(ctx context.Context, api *tg.Client, peer peers.Peer) (forwarder.LeaveChatResult, tg.UpdatesClass, error) {
+	switch p := peer.(type) {
+	case peers.User:
+		return forwarder.LeaveChatUnsupported, nil, nil
+	case peers.Channel:
+		if p.Left() {
+			return forwarder.LeaveChatAlreadyLeft, nil, nil
+		}
+		if p.Creator() {
+			return "", nil, forwarder.NewPermanentDeliveryError("当前账号是该频道/群组的创建者，无法退出")
+		}
+		updates, err := api.ChannelsLeaveChannel(ctx, p.InputChannel())
+		if err != nil {
+			if tg.IsUserNotParticipant(err) || tg.IsChannelPrivate(err) {
+				return forwarder.LeaveChatAlreadyLeft, nil, nil
+			}
+			if tgerr.Is(err, "USER_CREATOR") {
+				return "", nil, forwarder.NewPermanentDeliveryError("当前账号是该频道/群组的创建者，无法退出")
+			}
+			return "", nil, err
+		}
+		return forwarder.LeaveChatLeft, updates, nil
+	case peers.Chat:
+		if p.Left() {
+			return forwarder.LeaveChatAlreadyLeft, nil, nil
+		}
+		if p.Creator() {
+			return "", nil, forwarder.NewPermanentDeliveryError("当前账号是该频道/群组的创建者，无法退出")
+		}
+		updates, err := api.MessagesDeleteChatUser(ctx, &tg.MessagesDeleteChatUserRequest{
+			ChatID: p.ID(),
+			UserID: &tg.InputUserSelf{},
+		})
+		if err != nil {
+			if tg.IsUserNotParticipant(err) {
+				return forwarder.LeaveChatAlreadyLeft, nil, nil
+			}
+			return "", nil, err
+		}
+		return forwarder.LeaveChatLeft, updates, nil
+	default:
+		return forwarder.LeaveChatUnsupported, nil, nil
+	}
+}
+
 // InspectChats refreshes joined chats and reads any visible existing invite.
 func (g *Gateway) InspectChats(ctx context.Context, chatIDs []int64) ([]forwarder.ChatInspection, error) {
 	if g.client != nil && len(chatIDs) > 0 {
@@ -447,6 +534,58 @@ func (g *Gateway) EditForumTopic(ctx context.Context, destinationChatID int64, t
 		return nil
 	})
 	return translate(err, false)
+}
+
+// DeleteForumTopic deletes a forum topic and all of its history, paging until offset reaches zero.
+func (g *Gateway) DeleteForumTopic(ctx context.Context, destinationChatID int64, topicID int) error {
+	if topicID <= 1 {
+		return forwarder.NewValueError("不能删除 General 话题")
+	}
+	api, err := g.api()
+	if err != nil {
+		return err
+	}
+	peer, err := g.cachedPeer(ctx, destinationChatID)
+	if err != nil {
+		return err
+	}
+	channel, ok := peer.(peers.Channel)
+	if !ok {
+		return forwarder.NewPermanentDeliveryError(fmt.Sprintf("chat %d is not a forum channel", destinationChatID))
+	}
+	err = deleteForumTopicHistory(ctx, api, channel.InputPeer(), topicID, func(fn func() error) error {
+		return g.slot(ctx, destinationChatID, fn)
+	})
+	return translate(err, false)
+}
+
+func deleteForumTopicHistory(ctx context.Context, api *tg.Client, peer tg.InputPeerClass, topicID int, run func(func() error) error) error {
+	if run == nil {
+		run = func(fn func() error) error { return fn() }
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var affected *tg.MessagesAffectedHistory
+		err := run(func() error {
+			var callErr error
+			affected, callErr = api.MessagesDeleteTopicHistory(ctx, &tg.MessagesDeleteTopicHistoryRequest{
+				Peer:     peer,
+				TopMsgID: topicID,
+			})
+			return callErr
+		})
+		if err != nil {
+			if tgerr.Is(err, "TOPIC_DELETED", "TOPIC_ID_INVALID", "MSG_ID_INVALID", "MESSAGE_ID_INVALID") {
+				return forwarder.MessageNotFound{}
+			}
+			return err
+		}
+		if affected == nil || affected.Offset <= 0 {
+			return nil
+		}
+	}
 }
 
 // DeleteMessage revokes one destination message.

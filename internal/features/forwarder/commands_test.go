@@ -395,3 +395,271 @@ func TestAddingRoutePreparesForumTopic(t *testing.T) {
 		t.Fatalf("created %#v", gateway.created)
 	}
 }
+
+func TestRemoveRouteCleanupOptionsAndGuards(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("default remove skips remote cleanup and removes orphaned poll cursor", func(t *testing.T) {
+		polled1 := mustRoute(1, mustSource(-1001, SourceConfig{Polled: true, PollEvery: 5 * time.Minute}), mustDestination(-2001, DestinationConfig{}))
+		polled2 := mustRoute(2, mustSource(-1001, SourceConfig{Polled: true, PollEvery: 10 * time.Minute}), mustDestination(-2002, DestinationConfig{}))
+		routes := mustRoutes(polled1, polled2)
+		cursor, err := NewPollCursor(-1001, 55)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cursors := NewInMemoryPollCursorRepository([]PollCursor{cursor})
+		sources := newFakeSources()
+		gateway := newFakeGateway()
+		topic, err := NewManagedTopic(-1001, -2001, 500, "Source", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		topicRepo := NewInMemoryManagedTopicRepository([]ManagedTopic{topic})
+		topics := NewManagedTopicService(topicRepo, gateway)
+		service, err := NewForwarderManagementService(routes, ForwarderManagementConfig{
+			Topics:  topics,
+			Sources: sources,
+			Cursors: cursors,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		commands, err := NewForwarderCommands(service, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := commands.Handle(ctx, ControlCommand{RawArguments: "remove 1"})
+		if err != nil || res.Text != "Route 1 is removed." {
+			t.Fatalf("got %q err %v", res.Text, err)
+		}
+		if len(sources.leftChats) != 0 || len(gateway.deletedTopic) != 0 {
+			t.Fatalf("default remove must not call remote cleanup: left=%v topics=%v", sources.leftChats, gateway.deletedTopic)
+		}
+		if _, ok, err := cursors.Get(ctx, -1001); err != nil || !ok {
+			t.Fatalf("cursor should stay while route 2 still polls -1001: ok=%t err=%v", ok, err)
+		}
+
+		res, err = commands.Handle(ctx, ControlCommand{RawArguments: "remove 2"})
+		if err != nil || res.Text != "Route 2 is removed." {
+			t.Fatalf("got %q err %v", res.Text, err)
+		}
+		if _, ok, err := cursors.Get(ctx, -1001); err != nil || ok {
+			t.Fatalf("cursor should be removed once no polled route remains: ok=%t err=%v", ok, err)
+		}
+	})
+
+	t.Run("remove with --leave and --delete-topic cleans up when unreferenced", func(t *testing.T) {
+		route := mustRoute(1, mustSource(-1001, SourceConfig{}), mustDestination(-2001, DestinationConfig{}))
+		routes := mustRoutes(route)
+		sources := newFakeSources()
+		gateway := newFakeGateway()
+		topic, err := NewManagedTopic(-1001, -2001, 501, "Source channel", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		topicRepo := NewInMemoryManagedTopicRepository([]ManagedTopic{topic})
+		topics := NewManagedTopicService(topicRepo, gateway)
+		service, err := NewForwarderManagementService(routes, ForwarderManagementConfig{
+			Topics:  topics,
+			Sources: sources,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		commands, err := NewForwarderCommands(service, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := commands.Handle(ctx, ControlCommand{RawArguments: "remove 1 --leave --delete-topic"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.Text, "Route 1 is removed.") ||
+			!strings.Contains(res.Text, "话题清理: 已删除自动话题 Source channel (#501)") ||
+			!strings.Contains(res.Text, "退出频道: 已退出源频道") {
+			t.Fatalf("unexpected reply: %q", res.Text)
+		}
+		if len(sources.leftChats) != 1 || sources.leftChats[0] != -1001 {
+			t.Fatalf("leftChats=%v", sources.leftChats)
+		}
+		if len(gateway.deletedTopic) != 1 || gateway.deletedTopic[0].chatID != -2001 || gateway.deletedTopic[0].topicID != 501 {
+			t.Fatalf("deletedTopic=%#v", gateway.deletedTopic)
+		}
+		if _, ok, err := topicRepo.Get(ctx, -1001, nil, -2001); err != nil || ok {
+			t.Fatalf("managed topic row should be removed: ok=%t err=%v", ok, err)
+		}
+
+		// Idempotent second removal with flags should report missing route and skip remote calls.
+		again, err := commands.Handle(ctx, ControlCommand{RawArguments: "remove 1 --leave --delete-topic"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(again.Text, "Route 1 is removed.") || !strings.Contains(again.Text, "未找到该路由记录") {
+			t.Fatalf("unexpected idempotent reply: %q", again.Text)
+		}
+		if len(sources.leftChats) != 1 || len(gateway.deletedTopic) != 1 {
+			t.Fatalf("idempotent remove should not repeat remote calls")
+		}
+	})
+
+	t.Run("skips leave and topic deletion when shared or external references exist", func(t *testing.T) {
+		r1 := mustRoute(1, mustSource(-1001, SourceConfig{}), mustDestination(-2001, DestinationConfig{}))
+		r2 := mustRoute(2, mustSource(-1001, SourceConfig{}), mustDestination(-2001, DestinationConfig{}))
+		r2.Enabled = false
+		r3 := mustRoute(3, mustSource(-1002, SourceConfig{}), mustDestination(-2002, DestinationConfig{TopicID: intPtr(99)}))
+		r4 := mustRoute(4, mustSource(-1003, SourceConfig{Polled: true, PollEvery: 5 * time.Minute}), mustDestination(-2002, DestinationConfig{}))
+		r5 := mustRoute(5, mustSource(12345, SourceConfig{}), mustDestination(-2002, DestinationConfig{}))
+		routes := mustRoutes(r1, r2, r3, r4, r5)
+
+		sources := newFakeSources()
+		gateway := newFakeGateway()
+		topic, _ := NewManagedTopic(-1001, -2001, 501, "Shared", nil)
+		topicRepo := NewInMemoryManagedTopicRepository([]ManagedTopic{topic})
+		topics := NewManagedTopicService(topicRepo, gateway)
+		summaryChats := map[int64]bool{-1002: true}
+		service, err := NewForwarderManagementService(routes, ForwarderManagementConfig{
+			Topics:  topics,
+			Sources: sources,
+			ExternalChatInUse: func(_ context.Context, chatID int64) (bool, error) {
+				return summaryChats[chatID], nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		commands, err := NewForwarderCommands(service, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Route 1 shares source and managed topic with disabled route 2.
+		res, err := commands.Handle(ctx, ControlCommand{RawArguments: "remove 1 --leave --delete-topic"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.Text, "话题清理(跳过): 自动话题仍被其他路由复用，未删除") ||
+			!strings.Contains(res.Text, "退出频道(跳过): 源频道仍被其他路由引用，未退出") {
+			t.Fatalf("shared guard reply: %q", res.Text)
+		}
+
+		// Route 3 has explicit destination topic and source used by summarizer.
+		res, err = commands.Handle(ctx, ControlCommand{RawArguments: "remove 3 --leave --delete-topic"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.Text, "话题清理(跳过): 路由使用的是手动指定话题，未删除") ||
+			!strings.Contains(res.Text, "退出频道(跳过): 源频道仍被总结规则引用，未退出") {
+			t.Fatalf("explicit/summarizer guard reply: %q", res.Text)
+		}
+
+		// Route 4 is a polled source without managed topic record.
+		res, err = commands.Handle(ctx, ControlCommand{RawArguments: "remove 4 --leave --delete-topic"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.Text, "话题清理(跳过): 该路由没有自动创建的话题记录") ||
+			!strings.Contains(res.Text, "退出频道(跳过): 轮询源未自动加入，跳过退出") {
+			t.Fatalf("polled guard reply: %q", res.Text)
+		}
+
+		// Route 5 is a private user chat.
+		res, err = commands.Handle(ctx, ControlCommand{RawArguments: "remove 5 --leave"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.Text, "退出频道(跳过): 私聊不支持退出") {
+			t.Fatalf("private chat guard reply: %q", res.Text)
+		}
+		if len(sources.leftChats) != 0 || len(gateway.deletedTopic) != 0 {
+			t.Fatalf("no remote calls expected: left=%v topics=%v", sources.leftChats, gateway.deletedTopic)
+		}
+	})
+
+	t.Run("remote failures keep route deleted and report errors clearly", func(t *testing.T) {
+		r1 := mustRoute(1, mustSource(-1001, SourceConfig{}), mustDestination(-2001, DestinationConfig{}))
+		r2 := mustRoute(2, mustSource(-1002, SourceConfig{}), mustDestination(-2001, DestinationConfig{}))
+		routes := mustRoutes(r1, r2)
+		sources := newFakeSources()
+		sources.failLeave = NewPermanentDeliveryError("当前账号是该频道/群组的创建者，无法退出")
+		gateway := newFakeGateway()
+		gateway.failDelTopic = NewPermanentDeliveryError("CHAT_ADMIN_REQUIRED")
+		topic1, _ := NewManagedTopic(-1001, -2001, 601, "T1", nil)
+		topic2, _ := NewManagedTopic(-1002, -2001, 602, "T2", nil)
+		topicRepo := NewInMemoryManagedTopicRepository([]ManagedTopic{topic1, topic2})
+		topics := NewManagedTopicService(topicRepo, gateway)
+		service, err := NewForwarderManagementService(routes, ForwarderManagementConfig{
+			Topics:  topics,
+			Sources: sources,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		commands, err := NewForwarderCommands(service, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := commands.Handle(ctx, ControlCommand{RawArguments: "remove 1 --leave --delete-topic"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.Text, "Route 1 is removed.") ||
+			!strings.Contains(res.Text, "话题清理失败: CHAT_ADMIN_REQUIRED") ||
+			!strings.Contains(res.Text, "退出频道失败: 当前账号是该频道/群组的创建者，无法退出") {
+			t.Fatalf("failure reply: %q", res.Text)
+		}
+		// Route 1 is gone, but topic1 stays recorded because Telegram deletion failed.
+		if _, err := service.GetRoute(ctx, 1); err == nil {
+			t.Fatal("route 1 should be deleted despite cleanup failures")
+		}
+		if _, ok, err := topicRepo.Get(ctx, -1001, nil, -2001); err != nil || !ok {
+			t.Fatalf("failed topic delete must preserve managed topic row: ok=%t err=%v", ok, err)
+		}
+
+		// Missing topic in Telegram cleans up stale local row; already-left channel reports skipped.
+		gateway.failDelTopic = MessageNotFound{}
+		sources.failLeave = nil
+		sources.leaveResult = LeaveChatAlreadyLeft
+		res, err = commands.Handle(ctx, ControlCommand{RawArguments: "remove 2 --leave --delete-topic"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.Text, "话题清理(跳过): 自动话题 T2 (#602) 在 Telegram 中已不存在，已清理本地记录") ||
+			!strings.Contains(res.Text, "退出频道(跳过): 当前账号已不在该源频道中") {
+			t.Fatalf("already-gone reply: %q", res.Text)
+		}
+		if _, ok, err := topicRepo.Get(ctx, -1002, nil, -2001); err != nil || ok {
+			t.Fatalf("stale managed topic row should be cleaned up: ok=%t err=%v", ok, err)
+		}
+	})
+
+	t.Run("remove option parsing errors", func(t *testing.T) {
+		service, err := NewForwarderManagementService(mustRoutes(), ForwarderManagementConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		commands, err := NewForwarderCommands(service, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cases := []struct {
+			args string
+			want string
+		}{
+			{args: "remove 1 --unknown", want: "未知选项: --unknown"},
+			{args: "remove 1 --leave --leave", want: "--leave 不能重复指定"},
+			{args: "remove 1 --delete-topic --delete-topic", want: "--delete-topic 不能重复指定"},
+			{args: "remove 1 2", want: "路由参数数量不正确"},
+			{args: "remove --leave", want: "路由参数数量不正确"},
+			{args: "remove nope --leave", want: "invalid literal for int() with base 10: 'nope'"},
+		}
+		for _, tc := range cases {
+			got, err := commands.Handle(ctx, ControlCommand{RawArguments: tc.args})
+			if err != nil || got.Text != tc.want {
+				t.Fatalf("%q got %q err %v, want %q", tc.args, got.Text, err, tc.want)
+			}
+		}
+	})
+}

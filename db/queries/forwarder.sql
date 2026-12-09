@@ -92,6 +92,10 @@ VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (source_chat_id, source_topic_id, destination_chat_id) DO UPDATE
 SET topic_id = EXCLUDED.topic_id, title = EXCLUDED.title, updated_at = now();
 
+-- name: DeleteManagedTopic :exec
+DELETE FROM forwarder_managed_topics
+WHERE source_chat_id = $1 AND source_topic_id = $2 AND destination_chat_id = $3;
+
 -- name: GetPollCursor :one
 SELECT source_chat_id, last_message_id FROM forwarder_poll_cursors WHERE source_chat_id = $1;
 
@@ -101,6 +105,9 @@ VALUES ($1, $2)
 ON CONFLICT (source_chat_id) DO UPDATE
 SET last_message_id = GREATEST(forwarder_poll_cursors.last_message_id, EXCLUDED.last_message_id),
     updated_at = now();
+
+-- name: DeletePollCursor :exec
+DELETE FROM forwarder_poll_cursors WHERE source_chat_id = $1;
 
 -- name: ListChatAccess :many
 SELECT chat_id, title, username, invite_link

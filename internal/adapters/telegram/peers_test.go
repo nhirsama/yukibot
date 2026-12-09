@@ -103,4 +103,8 @@ func TestRefreshDialogsUpdatesMembershipAndChannelDetails(t *testing.T) {
 	if title != second.Title || username != "paidalias" {
 		t.Fatalf("metadata: title=%q username=%q", title, username)
 	}
+	client.MarkLeft(id)
+	if client.Joined(id) || !client.Joined(-23) {
+		t.Fatalf("MarkLeft did not clear only chat %d", id)
+	}
 }

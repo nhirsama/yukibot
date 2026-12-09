@@ -29,6 +29,11 @@ WHERE id = $1;
 -- name: DeleteSummaryRule :execrows
 DELETE FROM summarizer_rules WHERE id = $1;
 
+-- name: CountSummaryRuleChatRefs :one
+SELECT COUNT(*)::bigint
+FROM summarizer_rules
+WHERE source_chat_id = $1 OR destination_chat_id = $1;
+
 -- name: InsertSummaryRun :exec
 INSERT INTO summarizer_runs (
     rule_id, started_at, completed_at, first_message_id, last_message_id,

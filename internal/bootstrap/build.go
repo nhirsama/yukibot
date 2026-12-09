@@ -50,6 +50,7 @@ func assemble(settings config.Settings) (*kernel.Application, *telegram.Client, 
 	registry := kernel.NewCommandRegistry()
 
 	forwardRepository := fwdrepo.NewRepository(db)
+	summaryRepository := sumstore.NewRepository(db)
 	gateway := fwdstore.New(client)
 	topics := forwarder.NewManagedTopicService(fwdrepo.Topics{Repository: forwardRepository}, gateway)
 	syncDeletes := false
@@ -61,10 +62,11 @@ func assemble(settings config.Settings) (*kernel.Application, *telegram.Client, 
 		topics,
 	)
 	forwardManagement, err := forwarder.NewForwarderManagementService(fwdrepo.Routes{Repository: forwardRepository}, forwarder.ForwarderManagementConfig{
-		Topics:   topics,
-		Sources:  gateway,
-		Cursors:  fwdrepo.Cursors{Repository: forwardRepository},
-		Accesses: fwdrepo.Access{Repository: forwardRepository},
+		Topics:            topics,
+		Sources:           gateway,
+		Cursors:           fwdrepo.Cursors{Repository: forwardRepository},
+		Accesses:          fwdrepo.Access{Repository: forwardRepository},
+		ExternalChatInUse: summaryRepository.UsesChat,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -114,7 +116,6 @@ func assemble(settings config.Settings) (*kernel.Application, *telegram.Client, 
 		return nil, nil, err
 	}
 
-	summaryRepository := sumstore.NewRepository(db)
 	summaryGateway := suminfra.New(client)
 	generator := summarizer.NewOpenAISummaryGenerator()
 	summaryService, err := summarizer.NewSummarizerService(summaryRepository, summaryRepository, summaryRepository, summaryGateway, generator)

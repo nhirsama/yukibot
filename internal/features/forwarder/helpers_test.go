@@ -221,7 +221,14 @@ type fakeGateway struct {
 	forums       map[int64]bool
 	created      []createdTopic
 	edited       []editedTopic
+	deletedTopic []deletedTopic
+	failDelTopic error
 	nextTopic    int
+}
+
+type deletedTopic struct {
+	chatID  int64
+	topicID int
 }
 
 type createdTopic struct {
@@ -271,6 +278,19 @@ func (g *fakeGateway) EditForumTopic(ctx context.Context, destinationChatID int6
 	g.mu.Lock()
 	g.edited = append(g.edited, editedTopic{chatID: destinationChatID, topicID: topicID, title: title})
 	g.mu.Unlock()
+	return nil
+}
+
+func (g *fakeGateway) DeleteForumTopic(ctx context.Context, destinationChatID int64, topicID int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.failDelTopic != nil {
+		return g.failDelTopic
+	}
+	g.deletedTopic = append(g.deletedTopic, deletedTopic{chatID: destinationChatID, topicID: topicID})
 	return nil
 }
 
@@ -354,6 +374,9 @@ type fakeSources struct {
 	topicTitles map[int]string
 	titles      map[int64]string
 	failEnsure  error
+	failLeave   error
+	leaveResult LeaveChatResult
+	leftChats   []int64
 	fetches     [][2]int
 	messages    []IncomingMessage
 }
@@ -422,6 +445,20 @@ func (f *fakeSources) EnsureSource(ctx context.Context, source SourceEndpoint, j
 	}
 	f.prepared = append(f.prepared, preparedSource{source: source, join: join})
 	return nil
+}
+
+func (f *fakeSources) LeaveChat(ctx context.Context, source SourceEndpoint) (LeaveChatResult, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if f.failLeave != nil {
+		return "", f.failLeave
+	}
+	f.leftChats = append(f.leftChats, source.ChatID)
+	if f.leaveResult != "" {
+		return f.leaveResult, nil
+	}
+	return LeaveChatLeft, nil
 }
 
 func (f *fakeSources) LatestMessageID(ctx context.Context, source SourceEndpoint) (int, error) {

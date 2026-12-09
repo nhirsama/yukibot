@@ -49,6 +49,11 @@ func (t Topics) Save(ctx context.Context, topic forwarder.ManagedTopic) error {
 	return t.Repository.SaveTopic(ctx, topic)
 }
 
+// Remove deletes one managed topic record.
+func (t Topics) Remove(ctx context.Context, sourceChatID int64, sourceTopicID *int, destinationChatID int64) error {
+	return t.Repository.RemoveTopic(ctx, sourceChatID, sourceTopicID, destinationChatID)
+}
+
 // Get loads one poll cursor.
 func (c Cursors) Get(ctx context.Context, sourceChatID int64) (forwarder.PollCursor, bool, error) {
 	return c.Repository.GetCursor(ctx, sourceChatID)
@@ -57,6 +62,11 @@ func (c Cursors) Get(ctx context.Context, sourceChatID int64) (forwarder.PollCur
 // Save advances one poll cursor.
 func (c Cursors) Save(ctx context.Context, cursor forwarder.PollCursor) error {
 	return c.Repository.SaveCursor(ctx, cursor)
+}
+
+// Remove deletes one poll cursor.
+func (c Cursors) Remove(ctx context.Context, sourceChatID int64) error {
+	return c.Repository.RemoveCursor(ctx, sourceChatID)
 }
 
 // Save upserts chat access, preserving the stored title and invite link when omitted.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -118,6 +119,80 @@ func (s *ManagedTopicService) Resolve(ctx context.Context, route Route, sourceTi
 		return DestinationEndpoint{}, err
 	}
 	return DestinationEndpoint{ChatID: topic.DestinationChatID, TopicID: topic.TopicID, HasTopic: true}, nil
+}
+
+// TopicDeleteState describes the outcome of deleting a managed forum topic.
+type TopicDeleteState string
+
+const (
+	TopicDeleteDeleted        TopicDeleteState = "deleted"
+	TopicDeleteAlreadyDeleted TopicDeleteState = "already_deleted"
+	TopicDeleteExplicit       TopicDeleteState = "explicit"
+	TopicDeleteNotFound       TopicDeleteState = "not_found"
+	TopicDeleteGeneral        TopicDeleteState = "general"
+)
+
+// TopicDeleteResult reports the outcome and topic metadata of a topic deletion attempt.
+type TopicDeleteResult struct {
+	State   TopicDeleteState
+	TopicID int
+	Title   string
+}
+
+// Delete removes the automatically created forum topic owned by route's (source, destination) key.
+// Routes with explicit destination topics or no stored managed topic are skipped without calling Telegram.
+func (s *ManagedTopicService) Delete(ctx context.Context, route Route) (TopicDeleteResult, error) {
+	if err := ctx.Err(); err != nil {
+		return TopicDeleteResult{}, err
+	}
+	if route.Destination.HasTopic {
+		return TopicDeleteResult{State: TopicDeleteExplicit}, nil
+	}
+	sourceTopic, key := managedTopicKey(route)
+	unlock := s.lock(key)
+	defer unlock()
+
+	existing, ok, err := s.repository.Get(ctx, route.Source.ChatID, sourceTopic, route.Destination.ChatID)
+	if err != nil {
+		return TopicDeleteResult{}, err
+	}
+	if !ok {
+		return TopicDeleteResult{State: TopicDeleteNotFound}, nil
+	}
+	if existing.TopicID <= 1 {
+		return TopicDeleteResult{State: TopicDeleteGeneral, TopicID: existing.TopicID, Title: existing.Title}, nil
+	}
+	err = s.telegram.DeleteForumTopic(ctx, existing.DestinationChatID, existing.TopicID)
+	state := TopicDeleteDeleted
+	if err != nil {
+		var missing MessageNotFound
+		if !errors.As(err, &missing) {
+			return TopicDeleteResult{}, err
+		}
+		state = TopicDeleteAlreadyDeleted
+	}
+	if err := s.repository.Remove(ctx, route.Source.ChatID, sourceTopic, route.Destination.ChatID); err != nil {
+		return TopicDeleteResult{}, err
+	}
+	return TopicDeleteResult{
+		State:   state,
+		TopicID: existing.TopicID,
+		Title:   existing.Title,
+	}, nil
+}
+
+func managedTopicKey(route Route) (*int, topicLockKey) {
+	var sourceTopic *int
+	if route.Source.HasTopic {
+		normalized := NormalizeGeneralTopic(intPtr(route.Source.TopicID))
+		sourceTopic = &normalized
+	}
+	key := topicLockKey{source: route.Source.ChatID, dest: route.Destination.ChatID}
+	if sourceTopic != nil {
+		key.has = true
+		key.topic = *sourceTopic
+	}
+	return sourceTopic, key
 }
 
 func (s *ManagedTopicService) lock(key topicLockKey) func() {

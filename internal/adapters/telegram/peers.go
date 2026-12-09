@@ -72,6 +72,18 @@ func (c *Client) MarkJoined(chatID int64) {
 	c.joined[chatID] = struct{}{}
 }
 
+// MarkLeft records that this account is no longer a member of the chat.
+func (c *Client) MarkLeft(chatID int64) {
+	if c == nil || chatID == 0 {
+		return
+	}
+	c.dialogMu.Lock()
+	defer c.dialogMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.joined, chatID)
+}
+
 // Observe applies users and chats carried by an update.
 func (c *Client) Observe(ctx context.Context, entities tg.Entities) {
 	users := make([]tg.UserClass, 0, len(entities.Users))

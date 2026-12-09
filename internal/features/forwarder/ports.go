@@ -28,12 +28,14 @@ type MessageLinkRepository interface {
 type ManagedTopicRepository interface {
 	Get(ctx context.Context, sourceChatID int64, sourceTopicID *int, destinationChatID int64) (ManagedTopic, bool, error)
 	Save(ctx context.Context, topic ManagedTopic) error
+	Remove(ctx context.Context, sourceChatID int64, sourceTopicID *int, destinationChatID int64) error
 }
 
 // PollCursorRepository stores polling cursors.
 type PollCursorRepository interface {
 	Get(ctx context.Context, sourceChatID int64) (PollCursor, bool, error)
 	Save(ctx context.Context, cursor PollCursor) error
+	Remove(ctx context.Context, sourceChatID int64) error
 }
 
 // ChatAccessRepository stores the last known join metadata for a chat.
@@ -59,6 +61,7 @@ type TelegramGateway interface {
 	IsForum(chatID int64) bool
 	CreateForumTopic(ctx context.Context, destinationChatID int64, title string, randomID int64) (int, error)
 	EditForumTopic(ctx context.Context, destinationChatID int64, topicID int, title string) error
+	DeleteForumTopic(ctx context.Context, destinationChatID int64, topicID int) error
 	DeliverMessage(ctx context.Context, message IncomingMessage, destination DestinationEndpoint, mode ForwardMode, replyToMessageID *int) (MessageRef, error)
 	DeliverAlbum(ctx context.Context, messages []IncomingMessage, destination DestinationEndpoint, mode ForwardMode, replyToMessageID *int) ([]MessageRef, error)
 	SendText(ctx context.Context, text string, destination DestinationEndpoint, replyToMessageID *int) (MessageRef, error)
@@ -66,12 +69,22 @@ type TelegramGateway interface {
 	DeleteMessage(ctx context.Context, target MessageRef) error
 }
 
+// LeaveChatResult describes the outcome of leaving a source chat.
+type LeaveChatResult string
+
+const (
+	LeaveChatLeft        LeaveChatResult = "left"
+	LeaveChatAlreadyLeft LeaveChatResult = "already_left"
+	LeaveChatUnsupported LeaveChatResult = "unsupported"
+)
+
 // TelegramSourceGateway reads public sources and resolves chat references.
 type TelegramSourceGateway interface {
 	ChatTitle(chatID int64) (string, bool)
 	SourceTitle(ctx context.Context, source SourceEndpoint) (string, bool, error)
 	ResolveChat(ctx context.Context, reference string) (ChatIdentity, error)
 	EnsureSource(ctx context.Context, source SourceEndpoint, join bool) error
+	LeaveChat(ctx context.Context, source SourceEndpoint) (LeaveChatResult, error)
 	LatestMessageID(ctx context.Context, source SourceEndpoint) (int, error)
 	FetchMessagesAfter(ctx context.Context, source SourceEndpoint, afterMessageID int, limit int) ([]IncomingMessage, error)
 }

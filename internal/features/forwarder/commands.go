@@ -19,7 +19,7 @@ const RouteHelp = `转发路由命令:
 /route set <id> <source> <destination> [选项] - 更新路由
 /route enable <id> - 启用路由
 /route disable <id> - 停用路由
-/route remove <id> - 删除路由
+/route remove <id> [--leave] [--delete-topic] - 删除路由 (可选退出源频道或删除自动话题)
 /route check - 刷新频道名称、链接并检查当前账号加入状态
 /route rebuild - 按启用路由重建当前账号的频道和群组
 /route rebuild --all - 同时包含已停用路由
@@ -161,15 +161,16 @@ func (c *ForwarderCommands) dispatch(ctx context.Context, arguments []string) (s
 		}
 		return "Route " + strconv.Itoa(route.ID) + " is " + state + ".", nil
 	}
-	if len(arguments) == 2 && arguments[0] == "remove" {
-		routeID, err := parseRouteID(arguments[1])
+	if arguments[0] == "remove" && len(arguments) >= 2 {
+		routeID, options, err := parseRemoveArguments(arguments[1:])
 		if err != nil {
 			return "", err
 		}
-		if err := c.service.RemoveRoute(ctx, routeID); err != nil {
+		result, err := c.service.RemoveRouteWithOptions(ctx, routeID, options)
+		if err != nil {
 			return "", err
 		}
-		return "Route " + strconv.Itoa(routeID) + " is removed.", nil
+		return removeResultText(result, options), nil
 	}
 	if len(arguments) == 1 && arguments[0] == "check" && c.recovery != nil {
 		report, err := c.recovery.Check(ctx, false)
@@ -399,6 +400,69 @@ func parseRouteID(value string) (int, error) {
 		return 0, valueErr("invalid literal for int() with base 10: '" + value + "'")
 	}
 	return id, nil
+}
+
+func parseRemoveArguments(arguments []string) (int, RemoveRouteOptions, error) {
+	var options RemoveRouteOptions
+	positional := make([]string, 0, len(arguments))
+	for _, value := range arguments {
+		switch value {
+		case "--leave":
+			if options.LeaveSource {
+				return 0, RemoveRouteOptions{}, valueErr("--leave 不能重复指定")
+			}
+			options.LeaveSource = true
+		case "--delete-topic":
+			if options.DeleteTopic {
+				return 0, RemoveRouteOptions{}, valueErr("--delete-topic 不能重复指定")
+			}
+			options.DeleteTopic = true
+		default:
+			if strings.HasPrefix(value, "--") {
+				return 0, RemoveRouteOptions{}, valueErr("未知选项: " + value)
+			}
+			positional = append(positional, value)
+		}
+	}
+	if len(positional) != 1 {
+		return 0, RemoveRouteOptions{}, valueErr("路由参数数量不正确")
+	}
+	routeID, err := parseRouteID(positional[0])
+	if err != nil {
+		return 0, RemoveRouteOptions{}, err
+	}
+	return routeID, options, nil
+}
+
+func removeResultText(result RemoveRouteResult, options RemoveRouteOptions) string {
+	lines := []string{"Route " + strconv.Itoa(result.RouteID) + " is removed."}
+	if !options.DeleteTopic && !options.LeaveSource {
+		return lines[0]
+	}
+	if !result.Removed {
+		lines = append(lines, "未找到该路由记录，跳过清理操作。")
+		return strings.Join(lines, "\n")
+	}
+	if options.DeleteTopic {
+		lines = append(lines, formatCleanupLine("话题清理", result.Topic))
+	}
+	if options.LeaveSource {
+		lines = append(lines, formatCleanupLine("退出频道", result.Leave))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func formatCleanupLine(label string, outcome CleanupOutcome) string {
+	switch outcome.Status {
+	case CleanupDone:
+		return label + ": " + outcome.Detail
+	case CleanupSkipped:
+		return label + "(跳过): " + outcome.Detail
+	case CleanupFailed:
+		return label + "失败: " + outcome.Detail
+	default:
+		return label + ": 未执行"
+	}
 }
 
 func parseForwardMode(value string) (ForwardMode, error) {

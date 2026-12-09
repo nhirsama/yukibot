@@ -99,6 +99,15 @@ func (r *Repository) Remove(ctx context.Context, ruleID int) (bool, error) {
 	return rows > 0, nil
 }
 
+// UsesChat reports whether any summary rule references chatID as source or destination.
+func (r *Repository) UsesChat(ctx context.Context, chatID int64) (bool, error) {
+	count, err := r.q.CountSummaryRuleChatRefs(ctx, chatID)
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 // Save inserts one successful summary run.
 func (r *Repository) Save(ctx context.Context, run summarizer.SummaryRun) error {
 	document, err := summarizer.DocumentJSON(run.Document)

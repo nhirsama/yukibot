@@ -259,6 +259,18 @@ func (r *Repository) SaveTopic(ctx context.Context, topic forwarder.ManagedTopic
 	})
 }
 
+func (r *Repository) RemoveTopic(ctx context.Context, sourceChatID int64, sourceTopicID *int, destinationChatID int64) error {
+	stored := int64(0)
+	if sourceTopicID != nil {
+		stored = int64(forwarder.NormalizeGeneralTopic(sourceTopicID))
+	}
+	return r.q.DeleteManagedTopic(ctx, dbsql.DeleteManagedTopicParams{
+		SourceChatID:      sourceChatID,
+		SourceTopicID:     stored,
+		DestinationChatID: destinationChatID,
+	})
+}
+
 func (r *Repository) GetCursor(ctx context.Context, sourceChatID int64) (forwarder.PollCursor, bool, error) {
 	row, err := r.q.GetPollCursor(ctx, sourceChatID)
 	if errors.Is(err, contracts.ErrNotFound) {
@@ -276,6 +288,10 @@ func (r *Repository) SaveCursor(ctx context.Context, cursor forwarder.PollCursor
 		SourceChatID:  cursor.SourceChatID,
 		LastMessageID: int64(cursor.LastMessageID),
 	})
+}
+
+func (r *Repository) RemoveCursor(ctx context.Context, sourceChatID int64) error {
+	return r.q.DeletePollCursor(ctx, sourceChatID)
 }
 
 func (r *Repository) GetMany(ctx context.Context, chatIDs []int64) ([]forwarder.ChatAccess, error) {

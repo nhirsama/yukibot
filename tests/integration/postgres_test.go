@@ -257,6 +257,27 @@ func testRepositories(t *testing.T, ctx context.Context, db *database.DB) {
 		fail(t, "route remove reported false")
 	}
 
+	topics := fwdstore.Topics{Repository: routes}
+	topic, err := forwarder.NewManagedTopic(sourceChat, destChat, 42, "Topic", nil)
+	must(t, err)
+	must(t, topics.Save(ctx, topic))
+	if _, ok, err := topics.Get(ctx, sourceChat, nil, destChat); err != nil || !ok {
+		fail(t, "managed topic get ok=%t err=%v", ok, err)
+	}
+	must(t, topics.Remove(ctx, sourceChat, nil, destChat))
+	if _, ok, err := topics.Get(ctx, sourceChat, nil, destChat); err != nil || ok {
+		fail(t, "managed topic should be deleted ok=%t err=%v", ok, err)
+	}
+
+	cursors := fwdstore.Cursors{Repository: routes}
+	cursor, err := forwarder.NewPollCursor(sourceChat, 77)
+	must(t, err)
+	must(t, cursors.Save(ctx, cursor))
+	must(t, cursors.Remove(ctx, sourceChat))
+	if _, ok, err := cursors.Get(ctx, sourceChat); err != nil || ok {
+		fail(t, "poll cursor should be deleted ok=%t err=%v", ok, err)
+	}
+
 	const invite = "https://t.me/+configured"
 	accesses := fwdstore.Access{Repository: routes}
 	must(t, accesses.Save(ctx, forwarder.ChatAccess{ChatID: sourceChat, Title: "Original", InviteLink: invite}))
@@ -292,10 +313,20 @@ func testRepositories(t *testing.T, ctx context.Context, db *database.DB) {
 	if !seen {
 		fail(t, "summary rule %d was not listed", rule.ID)
 	}
+	used, err := rules.UsesChat(ctx, ruleSource)
+	must(t, err)
+	if !used {
+		fail(t, "UsesChat reported false for active summary rule")
+	}
 	ok, err := rules.Remove(ctx, rule.ID)
 	must(t, err)
 	if !ok {
 		fail(t, "summary rule remove reported false")
+	}
+	used, err = rules.UsesChat(ctx, ruleSource)
+	must(t, err)
+	if used {
+		fail(t, "UsesChat reported true after summary rule removal")
 	}
 
 	cfg, err := summarizer.NewSummaryModelConfig("openai", "gpt-test", nil, nil)
